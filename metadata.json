@@ -1,0 +1,6 @@
+{
+  "name": "InfoRaya",
+  "description": "Platform informasi publik terintegrasi untuk membantu masyarakat Indonesia memantau informasi demonstrasi, merencanakan rute alternatif, mengakses fasilitas publik, dan berbagi laporan kondisi lapangan secara bertanggung jawab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

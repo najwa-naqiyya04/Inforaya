@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    // Peran berasal dari custom claim (diatur lewat scripts/set-role.ts), bukan dari dokumen yang bisa diedit klien.
+    function role() { return signedIn() && 'role' in request.auth.token ? request.auth.token.role : 'citizen'; }
+    function isAdmin() { return role() == 'admin'; }
+    function isStaff() { return role() in ['admin', 'moderator']; }
+    function userDoc(uid) { return get(/databases/$(database)/documents/users/$(uid)); }
+
+    // Konten yang dikurasi admin: terbuka dibaca semua orang
+    match /demonstrations/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /briefs/{id}         { allow read: if true; allow write: if isAdmin(); }
+    match /facilities/{id}     { allow read: if true; allow write: if isAdmin(); }
+
+    // Satu dokumen per username → menjamin username unik
+    match /usernames/{name} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid
+        && name.size() >= 3 && name.size() <= 30
+        && !exists(/databases/$(database)/documents/usernames/$(name));
+    }
+
+    // Thumbnail foto profil publik (96px). Satu dokumen per username, hanya pemilik username yang boleh menulis.
+    match /publicAvatars/{name} {
+      allow read: if true;
+      allow create, update: if signedIn()
+        && userDoc(request.auth.uid).data.username == name
+        && request.resource.data.keys().hasOnly(['uid', 'photoURL', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.photoURL is string
+        && request.resource.data.photoURL.matches('^data:image/jpeg;base64,.*')
+        && request.resource.data.photoURL.size() < 30000;
+      allow delete: if signedIn() && userDoc(request.auth.uid).data.username == name;
+    }
+
+    match /reports/{id} {
+      // Laporan yang ditolak hanya terlihat oleh staf. Query klien wajib memfilter verificationStatus.
+      allow read: if resource.data.verificationStatus != 'rejected' || isStaff();
+
+      allow create: if signedIn()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.verificationStatus == 'pending'
+        && request.resource.data.author.username == userDoc(request.auth.uid).data.username
+        && request.resource.data.content is string
+        && request.resource.data.content.size() >= 10
+        && request.resource.data.content.size() <= 500;
+
+      // Warga hanya boleh menambah komentar, konfirmasi, dan flag. Moderasi hanya oleh staf.
+      allow update: if isStaff() || (signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['comments', 'confirmedByUsernames', 'flaggedCount', 'flagReasons']));
+
+      allow delete: if isStaff();
+    }
+
+    match /users/{uid} {
+      // Profil berisi email → hanya pemilik dan staf
+      allow read: if signedIn() && (request.auth.uid == uid || isStaff());
+
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role == 'citizen'
+        && request.resource.data.status == 'active';
+
+      // photoURL (foto profil) harus berupa string kecil; menghapusnya (field hilang) diizinkan.
+      allow update: if (signedIn() && request.auth.uid == uid
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'status', 'email'])
+          && (!('photoURL' in request.resource.data)
+              || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() < 100000)))
+        || (isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']));
+
+      // savedLocations, notifications: milik pengguna sendiri
+      match /{sub}/{docId} {
+        allow read, write: if signedIn() && request.auth.uid == uid;
+      }
+    }
+  }
+}
