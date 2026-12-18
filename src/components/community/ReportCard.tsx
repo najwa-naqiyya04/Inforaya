@@ -5,16 +5,22 @@ import {
   Flag,
   MapPin,
   MessageSquare,
+  Pencil,
   Send,
   Share2,
   ShieldCheck,
   ThumbsUp,
+  Trash2,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
 import { useRouter } from '../../contexts/RouterContext';
 import { CommunityReport } from '../../types';
 import { formatTimeWib, REPORT_CATEGORY_LABELS } from '../../utils/formatters';
-import { EditorialImage, UserAvatar, VerificationLabel } from '../common/CommonUi';
+import { canDeleteReport, canEditReport } from '../../utils/reportLogic';
+import { ConfirmDialog, EditorialImage, UserAvatar, VerificationLabel } from '../common/CommonUi';
+import { ReportCommentItem } from './ReportCommentItem';
+import { ReportSubmissionModal } from './ReportSubmissionModal';
+
 const ABUSE_REASONS = [
   'Informasi tidak sesuai kondisi lapangan / hoaks',
   'Mengandung provokasi atau ujaran kebencian',
@@ -30,6 +36,7 @@ export function ReportCard({ report }: { report: CommunityReport }) {
     addComment,
     toggleSaveReport,
     flagReport,
+    deleteReport,
     showToast,
   } = useApp();
   const { navigate } = useRouter();
@@ -39,6 +46,11 @@ export function ReportCard({ report }: { report: CommunityReport }) {
   const [commentError, setCommentError] = useState<string | null>(null);
   const [showFlagBox, setShowFlagBox] = useState(false);
   const [selectedReason, setSelectedReason] = useState(ABUSE_REASONS[0]);
+  const [isEditing, setIsEditing] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  const canEdit = canEditReport(currentUser, report);
+  const canDelete = canDeleteReport(currentUser, report);
 
   const hasConfirmed = currentUser
     ? report.confirmedByUsernames.includes(currentUser.username)
@@ -90,6 +102,12 @@ export function ReportCard({ report }: { report: CommunityReport }) {
     }
   };
 
+  const handleDeleteReport = () => {
+    setConfirmDeleteOpen(false);
+    const res = deleteReport(report.id);
+    if (!res.ok) showToast(res.message);
+  };
+
   const handleFlagSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     requireAuthOr(() => {
@@ -112,6 +130,9 @@ export function ReportCard({ report }: { report: CommunityReport }) {
               <span className="font-mono text-xs text-[#595959] tabular-nums">
                 · {formatTimeWib(report.createdAt)}
               </span>
+              {report.editedAt && (
+                <span className="text-[11px] italic text-[#777777]">(diedit)</span>
+              )}
             </div>
             <VerificationLabel status={report.verificationStatus} compact />
           </div>
@@ -207,7 +228,29 @@ export function ReportCard({ report }: { report: CommunityReport }) {
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(true)}
+                  aria-label={`Edit laporan ${report.locationName}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#E2E2E2] px-2.5 py-1.5 text-xs font-semibold text-[#171717] transition-colors hover:border-[#171717] whitespace-nowrap shrink-0"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  aria-label={`Hapus laporan ${report.locationName}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#E2E2E2] px-2.5 py-1.5 text-xs font-semibold text-[#D92D20] transition-colors hover:border-[#D92D20] hover:bg-[#FCE8EA] whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Hapus</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleShare}
@@ -299,27 +342,7 @@ export function ReportCard({ report }: { report: CommunityReport }) {
               ) : (
                 <ul className="space-y-2.5">
                   {report.comments.map((cmt) => (
-                    <li
-                      key={cmt.id}
-                      className="flex items-start gap-2.5 rounded-md border border-[#E2E2E2] bg-[#F3F3F3] p-3.5"
-                    >
-                    <UserAvatar
-                      username={cmt.author.username}
-                      initials={cmt.author.initials}
-                      color={cmt.author.avatarColor}
-                      size="sm"
-                    />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                          <span className="font-bold text-[#171717]">{cmt.author.displayName}</span>
-                          <span className="text-[#595959]">@{cmt.author.username}</span>
-                          <span className="font-mono text-[11px] text-[#595959] tabular-nums">
-                            · {formatTimeWib(cmt.createdAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs leading-relaxed text-[#171717]">{cmt.content}</p>
-                      </div>
-                    </li>
+                    <ReportCommentItem key={cmt.id} reportId={report.id} comment={cmt} variant="card" />
                   ))}
                 </ul>
               )}
@@ -367,6 +390,19 @@ export function ReportCard({ report }: { report: CommunityReport }) {
           )}
         </div>
       </div>
+
+      {isEditing && (
+        <ReportSubmissionModal open report={report} onClose={() => setIsEditing(false)} />
+      )}
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Hapus Laporan Ini?"
+        description="Laporan beserta komentar dan konfirmasi warga akan dihapus permanen dan tidak dapat dikembalikan."
+        confirmLabel="Ya, Hapus Laporan"
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={handleDeleteReport}
+      />
     </article>
   );
 }

@@ -49,12 +49,34 @@ service cloud.firestore {
         && request.resource.data.content.size() >= 10
         && request.resource.data.content.size() <= 500;
 
-      // Warga hanya boleh menambah komentar, konfirmasi, dan flag. Moderasi hanya oleh staf.
-      allow update: if isStaff() || (signedIn()
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['comments', 'confirmedByUsernames', 'flaggedCount', 'flagReasons']));
+      // Tiga jalur pembaruan:
+      //  1) staf (moderasi),
+      //  2) warga: hanya komentar, konfirmasi, dan pengaduan,
+      //  3) PEMILIK laporan: mengedit isi laporannya sendiri. Setelah diedit, status wajib kembali
+      //     "pending" (ditinjau ulang). Laporan yang sudah ditolak tidak bisa diedit.
+      allow update: if isStaff()
+        || (signedIn()
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['comments', 'confirmedByUsernames', 'flaggedCount', 'flagReasons']))
+        || (signedIn()
+            && resource.data.authorUid == request.auth.uid
+            && resource.data.verificationStatus != 'rejected'
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['category', 'locationName', 'areaTag', 'coordinates', 'content',
+                           'evidenceNote', 'imageUrl', 'imageCaption', 'createdAt', 'updatedAt',
+                           'editedAt', 'verificationStatus', 'reviewNote', 'reviewedAt'])
+            && request.resource.data.verificationStatus == 'pending'
+            && request.resource.data.category in ['road_closure', 'traffic_congestion',
+                 'transportation_interruption', 'public_facility', 'demonstration_update']
+            && request.resource.data.locationName is string
+            && request.resource.data.locationName.size() >= 1
+            && request.resource.data.locationName.size() <= 100
+            && request.resource.data.content is string
+            && request.resource.data.content.size() >= 10
+            && request.resource.data.content.size() <= 500);
 
-      allow delete: if isStaff();
+      // Staf boleh menghapus laporan apa pun; pembuat boleh menghapus laporannya sendiri.
+      allow delete: if isStaff() || (signedIn() && resource.data.authorUid == request.auth.uid);
     }
 
     match /users/{uid} {

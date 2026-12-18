@@ -10,6 +10,7 @@ import {
   LogIn,
   PenSquare,
   RefreshCw,
+  Save,
   Send,
   Trash2,
   Upload,
@@ -19,7 +20,7 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import { useRouter } from '../../contexts/RouterContext';
 import { JAKARTA_AREAS } from '../../data/mockData';
-import { ReportCategory } from '../../types';
+import { CommunityReport, ReportCategory } from '../../types';
 import { REPORT_CATEGORY_LABELS } from '../../utils/formatters';
 import {
   captureVideoFrameToDataUrl,
@@ -27,30 +28,41 @@ import {
   isReportDraftDirty,
   processImageFileToDataUrl,
 } from '../../utils/imageEvidence';
+import { hasReportChanges, ReportEditInput } from '../../utils/reportLogic';
 import { validateReportInput } from '../../utils/validation';
 import { UserAvatar } from '../common/CommonUi';
 
 interface ReportSubmissionModalProps {
   open: boolean;
   onClose: () => void;
+  /** Bila diisi, form berjalan dalam mode EDIT untuk laporan ini (bukan membuat laporan baru). */
+  report?: CommunityReport | null;
 }
 
-export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalProps) {
-  const { currentUser, createReport } = useApp();
+export function ReportSubmissionModal({ open, onClose, report = null }: ReportSubmissionModalProps) {
+  const { currentUser, createReport, updateReport } = useApp();
+  const isEditMode = report !== null;
   const { navigate } = useRouter();
 
-  const [category, setCategory] = useState<ReportCategory>('traffic_congestion');
-  const [areaTag, setAreaTag] = useState<string>(JAKARTA_AREAS[0]);
-  const [locationName, setLocationName] = useState('');
-  const [reportedAtLocal, setReportedAtLocal] = useState(() => formatDatetimeLocalValue(new Date()));
-  const [content, setContent] = useState('');
-  const [evidenceNote, setEvidenceNote] = useState('');
+  const [category, setCategory] = useState<ReportCategory>(report?.category ?? 'traffic_congestion');
+  const [areaTag, setAreaTag] = useState<string>(report?.areaTag ?? JAKARTA_AREAS[0]);
+  const [locationName, setLocationName] = useState(report?.locationName ?? '');
+  const [reportedAtLocal, setReportedAtLocal] = useState(() =>
+    formatDatetimeLocalValue(report ? new Date(report.createdAt) : new Date())
+  );
+  const [content, setContent] = useState(report?.content ?? '');
+  const [evidenceNote, setEvidenceNote] = useState(report?.evidenceNote ?? '');
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Photo evidence state (File Upload + Direct Camera Capture)
-  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
-  const [photoSourceLabel, setPhotoSourceLabel] = useState<string>('');
-  const [photoCaption, setPhotoCaption] = useState('');
-  const [photoStatus, setPhotoStatus] = useState<'idle' | 'processing' | 'ready' | 'error'>('idle');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(report?.imageUrl ?? null);
+  const [photoSourceLabel, setPhotoSourceLabel] = useState<string>(
+    report?.imageUrl ? 'Foto pada laporan sebelumnya' : ''
+  );
+  const [photoCaption, setPhotoCaption] = useState(report?.imageCaption ?? '');
+  const [photoStatus, setPhotoStatus] = useState<'idle' | 'processing' | 'ready' | 'error'>(
+    report?.imageUrl ? 'ready' : 'idle'
+  );
   const [photoError, setPhotoError] = useState<string | null>(null);
 
   // Camera state
@@ -97,6 +109,7 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
     setShowCameraConsent(false);
     setCameraError(null);
     setErrors({});
+    setSubmitError(null);
     setShowDiscardConfirm(false);
     setSubmittedReportId(null);
   }, [stopCameraStream]);
@@ -115,22 +128,38 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
   useEffect(() => {
     if (!open) {
       stopCameraStream();
-    } else {
+    } else if (!isEditMode) {
       setReportedAtLocal(formatDatetimeLocalValue(new Date()));
     }
     return () => {
       stopCameraStream();
     };
-  }, [open, stopCameraStream]);
+  }, [open, isEditMode, stopCameraStream]);
+
+  const buildEditInput = (): ReportEditInput => {
+    const parsed = new Date(reportedAtLocal);
+    return {
+      category,
+      areaTag,
+      locationName,
+      content,
+      reportedAt: Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString(),
+      evidenceNote: evidenceNote.trim() || undefined,
+      imageUrl: photoDataUrl || undefined,
+      imageCaption: photoDataUrl ? photoCaption.trim() || undefined : undefined,
+    };
+  };
 
   const isDirty =
     !submittedReportId &&
-    isReportDraftDirty({
-      locationName,
-      content,
-      evidenceNote,
-      imageUrl: photoDataUrl,
-    });
+    (report
+      ? hasReportChanges(report, buildEditInput())
+      : isReportDraftDirty({
+          locationName,
+          content,
+          evidenceNote,
+          imageUrl: photoDataUrl,
+        }));
 
   const handleRequestClose = useCallback(() => {
     if (isDirty) {
@@ -289,6 +318,29 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
+    setSubmitError(null);
+
+    if (report) {
+      if (!hasReportChanges(report, buildEditInput())) {
+        onClose();
+        return;
+      }
+      const edited = updateReport(report.id, {
+        ...buildEditInput(),
+        imageCaption: photoDataUrl
+          ? photoCaption.trim() || `Bukti foto warga — ${locationName.trim()}`
+          : undefined,
+      });
+      if (edited.ok) {
+        stopCameraStream();
+        setSubmittedReportId(report.id);
+        setShowDiscardConfirm(false);
+      } else {
+        setSubmitError(edited.message);
+      }
+      return;
+    }
+
     const isoReportedAt = new Date(reportedAtLocal).toISOString();
     const res = createReport({
       category,
@@ -333,10 +385,12 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
                 id="report-modal-title"
                 className="truncate text-sm sm:text-base font-extrabold text-[#171717]"
               >
-                Tulis Laporan Warga Baru
+                {isEditMode ? 'Edit Laporan Warga' : 'Tulis Laporan Warga Baru'}
               </h2>
               <p className="truncate text-[11px] text-[#595959]">
-                Setiap laporan diterbitkan dengan status Menunggu Verifikasi.
+                {isEditMode
+                  ? 'Perubahan akan ditinjau ulang oleh moderator.'
+                  : 'Setiap laporan diterbitkan dengan status Menunggu Verifikasi.'}
               </p>
             </div>
           </div>
@@ -344,7 +398,7 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
           <button
             type="button"
             onClick={handleRequestClose}
-            aria-label="Tutup jendela tulis laporan"
+            aria-label={isEditMode ? 'Tutup jendela edit laporan' : 'Tutup jendela tulis laporan'}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#E2E2E2] bg-[#FFFFFF] text-[#595959] hover:border-[#171717] hover:text-[#171717] transition-colors"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -361,7 +415,9 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
             <div className="flex items-start gap-2 text-xs text-[#171717]">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#E60012]" aria-hidden="true" />
               <p className="font-semibold">
-                Draf laporan Anda belum dikirim. Yakin ingin menutup dan menghapus isian ini?
+                {isEditMode
+                  ? 'Perubahan Anda belum disimpan. Yakin ingin menutup dan membuang perubahan ini?'
+                  : 'Draf laporan Anda belum dikirim. Yakin ingin menutup dan menghapus isian ini?'}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -377,7 +433,7 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
                 onClick={handleConfirmDiscard}
                 className="rounded-md bg-[#E60012] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#B8000E]"
               >
-                Ya, Buang Draf
+                {isEditMode ? 'Ya, Buang Perubahan' : 'Ya, Buang Draf'}
               </button>
             </div>
           </div>
@@ -429,10 +485,10 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
               <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
             </div>
             <h3 className="mt-4 text-lg font-extrabold text-[#171717]">
-              Laporan Berhasil Dikirim
+              {isEditMode ? 'Perubahan Laporan Tersimpan' : 'Laporan Berhasil Dikirim'}
             </h3>
             <p className="mx-auto mt-2 max-w-md text-xs sm:text-sm leading-relaxed text-[#595959]">
-              Laporan Anda telah masuk ke daftar Laporan Warga dengan status{' '}
+              {isEditMode ? 'Laporan Anda berstatus ' : 'Laporan Anda telah masuk ke daftar Laporan Warga dengan status '}
               <strong className="font-semibold text-[#9A6700]">Menunggu Verifikasi</strong> hingga
               ditinjau moderator.
             </p>
@@ -451,13 +507,15 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
                 <span>Lihat Detail Laporan</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => resetForm()}
-                className="inline-flex min-h-[42px] items-center justify-center rounded-md border border-[#E2E2E2] bg-[#FFFFFF] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#171717] hover:border-[#171717] transition-colors"
-              >
-                Tulis Laporan Lain
-              </button>
+              {!isEditMode && (
+                <button
+                  type="button"
+                  onClick={() => resetForm()}
+                  className="inline-flex min-h-[42px] items-center justify-center rounded-md border border-[#E2E2E2] bg-[#FFFFFF] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#171717] hover:border-[#171717] transition-colors"
+                >
+                  Tulis Laporan Lain
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -473,17 +531,39 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
         ) : (
           <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
             <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+              {report && report.verificationStatus !== 'pending' && (
+                <div
+                  role="note"
+                  className="flex items-start gap-2 rounded-md border border-[#9A6700]/30 bg-[#FFF7E0] px-3.5 py-3 text-xs text-[#171717]"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#9A6700]" aria-hidden="true" />
+                  <p className="leading-relaxed">
+                    Laporan ini sudah ditinjau moderator. Setelah Anda menyimpan perubahan, statusnya
+                    kembali menjadi <strong className="font-semibold">Menunggu Verifikasi</strong> dan
+                    catatan tinjauan lama dihapus.
+                  </p>
+                </div>
+              )}
+              {submitError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-md border border-[#D92D20]/30 bg-[#FCE8EA] px-3.5 py-3 text-xs font-semibold text-[#B42318]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <p>{submitError}</p>
+                </div>
+              )}
               {/* Author bar */}
               <div className="flex items-center gap-3 rounded-md border border-[#E2E2E2] bg-[#F3F3F3] px-3.5 py-2.5">
-              <UserAvatar
-                username={currentUser.username}
-                initials={currentUser.initials}
-                color={currentUser.avatarColor}
-                size="sm"
-              />
+                <UserAvatar
+                  username={currentUser.username}
+                  initials={currentUser.initials}
+                  color={currentUser.avatarColor}
+                  size="sm"
+                />
                 <div className="min-w-0">
                   <p className="truncate text-xs font-bold text-[#171717]">
-                    Melapor sebagai {currentUser.displayName}
+                    {isEditMode ? 'Mengedit sebagai ' : 'Melapor sebagai '}{currentUser.displayName}
                   </p>
                   <p className="truncate font-mono text-[11px] text-[#595959]">
                     @{currentUser.username} · Email pribadi tidak ditampilkan ke publik
@@ -853,11 +933,15 @@ export function ReportSubmissionModal({ open, onClose }: ReportSubmissionModalPr
               </button>
               <button
                 type="submit"
-                disabled={photoStatus === 'processing'}
+                disabled={photoStatus === 'processing' || (isEditMode && !isDirty)}
                 className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-md bg-[#E60012] px-5 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#B8000E] disabled:opacity-60 transition-colors"
               >
-                <Send className="h-4 w-4" aria-hidden="true" />
-                <span>Kirim Laporan</span>
+                {isEditMode ? (
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>{isEditMode ? 'Simpan Perubahan' : 'Kirim Laporan'}</span>
               </button>
             </div>
           </form>

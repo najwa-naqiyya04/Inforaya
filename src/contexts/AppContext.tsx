@@ -30,6 +30,7 @@ import {
   orderBy,
   query,
   QuerySnapshot,
+  runTransaction,
   setDoc,
   Unsubscribe,
   updateDoc,
@@ -61,6 +62,17 @@ import { buildSavedLocationAlert, canAccessAdmin } from '../utils/civicLogic';
 import { getInitials, toPublicAuthor, VERIFICATION_STATUS_META } from '../utils/formatters';
 import { MAX_AVATAR_FULL_CHARS, MAX_AVATAR_THUMB_CHARS } from '../utils/avatarImage';
 import { setCachedAvatar } from '../services/avatars';
+import {
+  applyCommentEdit,
+  buildReportEditPatch,
+  canDeleteComment,
+  canDeleteReport,
+  canEditComment,
+  canEditReport,
+  removeCommentById,
+  ReportEditInput,
+  validateCommentText,
+} from '../utils/reportLogic';
 import { normalizeUsername } from '../utils/validation';
 
 const AREA_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -118,7 +130,13 @@ interface AppContextValue {
     imageUrl?: string;
     imageCaption?: string;
   }) => ActionResult;
+  /** Pembuat laporan mengubah isi laporannya. Status kembali ke "Menunggu Verifikasi". */
+  updateReport: (reportId: string, input: ReportEditInput) => ActionResult;
   addComment: (reportId: string, content: string) => ActionResult;
+  /** Penulis komentar mengubah komentarnya. */
+  updateComment: (reportId: string, commentId: string, content: string) => ActionResult;
+  /** Penulis komentar (atau admin) menghapus komentar. */
+  deleteComment: (reportId: string, commentId: string) => ActionResult;
   toggleConfirm: (reportId: string) => ActionResult;
   flagReport: (reportId: string, reason: string) => ActionResult;
   toggleSaveReport: (reportId: string) => ActionResult;
@@ -785,6 +803,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [currentUser, fail, showToast]
   );
 
+  const updateReport = useCallback(
+    (reportId: string, input: ReportEditInput): ActionResult => {
+      if (!currentUser || !auth.currentUser) {
+        return { ok: false, message: 'Masuk terlebih dahulu untuk mengedit laporan.' };
+      }
+      const existing = reportsRef.current.find((r) => r.id === reportId);
+      if (!existing) return { ok: false, message: 'Laporan tidak ditemukan.' };
+      if (!canEditReport(currentUser, existing)) {
+        return { ok: false, message: 'Anda hanya dapat mengedit laporan milik Anda yang belum ditolak.' };
+      }
+
+      let coordinates;
+      if (input.areaTag !== existing.areaTag) {
+        const base = AREA_COORDS[input.areaTag] ?? { lat: -6.1925, lng: 106.8229 };
+        const jitter = (Math.random() - 0.5) * 0.003;
+        coordinates = { lat: base.lat + jitter, lng: base.lng + jitter };
+      }
+
+      const { set, remove } = buildReportEditPatch(existing, input, new Date().toISOString(), coordinates);
+      const payload: Record<string, unknown> = { ...set };
+      remove.forEach((field) => {
+        payload[field] = deleteField();
+      });
+      fail(updateDoc(doc(db, 'reports', reportId), payload));
+
+      showToast(
+        existing.verificationStatus === 'pending'
+          ? 'Perubahan laporan disimpan.'
+          : 'Perubahan disimpan. Laporan kembali Menunggu Verifikasi.'
+      );
+      return { ok: true, message: 'Laporan diperbarui.' };
+    },
+    [currentUser, fail, showToast]
+  );
+
+  const updateComment = useCallback(
+    (reportId: string, commentId: string, content: string): ActionResult => {
+      if (!currentUser) return { ok: false, message: 'Masuk terlebih dahulu untuk mengedit komentar.' };
+      const check = validateCommentText(content);
+      if (!check.valid) return { ok: false, message: check.message };
+
+      const user = currentUser;
+      fail(
+        runTransaction(db, async (tx) => {
+          const ref = doc(db, 'reports', reportId);
+          const snap = await tx.get(ref);
+          if (!snap.exists()) throw new Error('Laporan tidak ditemukan.');
+          const comments = (snap.data().comments ?? []) as CommunityReport['comments'];
+          const target = comments.find((c) => c.id === commentId);
+          if (!target || !canEditComment(user, target)) throw new Error('Komentar tidak dapat diedit.');
+          tx.update(ref, { comments: applyCommentEdit(comments, commentId, content, new Date().toISOString()) });
+        })
+      );
+      showToast('Komentar diperbarui.');
+      return { ok: true, message: 'Komentar diperbarui.' };
+    },
+    [currentUser, fail, showToast]
+  );
+
+  const deleteComment = useCallback(
+    (reportId: string, commentId: string): ActionResult => {
+      if (!currentUser) return { ok: false, message: 'Masuk terlebih dahulu untuk menghapus komentar.' };
+      const user = currentUser;
+      fail(
+        runTransaction(db, async (tx) => {
+          const ref = doc(db, 'reports', reportId);
+          const snap = await tx.get(ref);
+          if (!snap.exists()) throw new Error('Laporan tidak ditemukan.');
+          const comments = (snap.data().comments ?? []) as CommunityReport['comments'];
+          const target = comments.find((c) => c.id === commentId);
+          if (!target || !canDeleteComment(user, target)) throw new Error('Komentar tidak dapat dihapus.');
+          tx.update(ref, { comments: removeCommentById(comments, commentId) });
+        })
+      );
+      showToast('Komentar dihapus.');
+      return { ok: true, message: 'Komentar dihapus.' };
+    },
+    [currentUser, fail, showToast]
+  );
+
   const toggleConfirm = useCallback(
     (reportId: string): ActionResult => {
       if (!currentUser) {
@@ -943,12 +1041,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteReport = useCallback(
     (reportId: string): ActionResult => {
-      if (!isAdmin) return { ok: false, message: 'Akses ditolak.' };
+      if (!currentUser) return { ok: false, message: 'Masuk terlebih dahulu untuk menghapus laporan.' };
+      const existing = reportsRef.current.find((r) => r.id === reportId);
+      if (!existing) return { ok: false, message: 'Laporan tidak ditemukan.' };
+      if (!canDeleteReport(currentUser, existing)) {
+        return { ok: false, message: 'Akses ditolak. Anda hanya dapat menghapus laporan milik Anda.' };
+      }
       fail(deleteDoc(doc(db, 'reports', reportId)));
-      showToast('Laporan dihapus dari sistem.');
+      showToast('Laporan dihapus.');
       return { ok: true, message: 'Laporan dihapus.' };
     },
-    [isAdmin, fail, showToast]
+    [currentUser, fail, showToast]
   );
 
   const updateUserRoleAndStatus = useCallback(
@@ -1156,7 +1259,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateProfilePhoto,
         removeProfilePhoto,
         createReport,
+        updateReport,
         addComment,
+        updateComment,
+        deleteComment,
         toggleConfirm,
         flagReport,
         toggleSaveReport,

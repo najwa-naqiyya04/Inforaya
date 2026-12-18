@@ -8,15 +8,21 @@ import {
   MapPin,
   MessageSquare,
   Send,
+  Pencil,
   ShieldCheck,
   ThumbsUp,
+  Trash2,
 } from 'lucide-react';
 import {
+  ConfirmDialog,
   DemoNotice,
   EditorialImage,
   UserAvatar,
   VerificationLabel,
 } from '../../components/common/CommonUi';
+import { ReportCommentItem } from '../../components/community/ReportCommentItem';
+import { ReportSubmissionModal } from '../../components/community/ReportSubmissionModal';
+import { canDeleteReport, canEditReport } from '../../utils/reportLogic';
 import { JakartaLeafletMap } from '../../components/map/JakartaLeafletMap';
 import { useApp } from '../../contexts/AppContext';
 import { useRouter } from '../../contexts/RouterContext';
@@ -41,6 +47,8 @@ export function ReportDetailPage() {
     addComment,
     toggleSaveReport,
     flagReport,
+    deleteReport,
+    showToast,
   } = useApp();
   const { navigate, routeContext } = useRouter();
 
@@ -48,6 +56,8 @@ export function ReportDetailPage() {
   const [commentError, setCommentError] = useState<string | null>(null);
   const [showFlagBox, setShowFlagBox] = useState(false);
   const [selectedReason, setSelectedReason] = useState(ABUSE_REASONS[0]);
+  const [isEditing, setIsEditing] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const report = useMemo(() => {
     const queryId = new URLSearchParams(window.location.search).get('id');
@@ -114,6 +124,19 @@ export function ReportDetailPage() {
     }
   };
 
+  const canEdit = canEditReport(currentUser, report);
+  const canDelete = canDeleteReport(currentUser, report);
+
+  const handleDeleteReport = () => {
+    setConfirmDeleteOpen(false);
+    const res = deleteReport(report.id);
+    if (res.ok) {
+      navigate('/komunitas');
+    } else {
+      showToast(res.message);
+    }
+  };
+
   const handleFlagSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) {
@@ -146,6 +169,31 @@ export function ReportDetailPage() {
             <MapPin className="h-3.5 w-3.5 text-[#E60012]" aria-hidden="true" />
             <span>Lihat Area di Peta Situasi</span>
           </button>
+
+          {(canEdit || canDelete) && (
+            <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#171717] bg-[#171717] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#E60012] hover:border-[#E60012]"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Edit Laporan</span>
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#D92D20] bg-white px-3.5 py-2 text-xs font-semibold text-[#D92D20] transition-colors hover:bg-[#D92D20] hover:text-white"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Hapus Laporan</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <DemoNotice text="Detail laporan warga pada prototipe ini merupakan data simulasi. Perhatikan status verifikasi dan hasil tinjauan pengelola sebelum mengambil keputusan perjalanan." />
@@ -169,6 +217,9 @@ export function ReportDetailPage() {
                       <Clock className="h-3.5 w-3.5 text-[#777777]" aria-hidden="true" />
                       <span>
                         Dikirim {formatDateId(report.createdAt)} · {formatTimeWib(report.createdAt)}
+                        {report.editedAt && (
+                          <span className="font-sans italic text-[#777777]"> · diedit</span>
+                        )}
                       </span>
                     </p>
                   </div>
@@ -371,26 +422,7 @@ export function ReportDetailPage() {
               ) : (
                 <ul className="mt-4 divide-y divide-[#E2E2E2]">
                   {report.comments.map((cmt) => (
-                    <li key={cmt.id} className="flex items-start gap-3 py-4 first:pt-0 last:pb-0">
-                    <UserAvatar
-                      username={cmt.author.username}
-                      initials={cmt.author.initials}
-                      color={cmt.author.avatarColor}
-                      size="sm"
-                    />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                          <span className="font-bold text-[#171717]">{cmt.author.displayName}</span>
-                          <span className="text-[#595959]">@{cmt.author.username}</span>
-                          <span className="font-mono text-[#595959] tabular-nums">
-                            · {formatTimeWib(cmt.createdAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-sm leading-relaxed text-[#404040]">
-                          {cmt.content}
-                        </p>
-                      </div>
-                    </li>
+                    <ReportCommentItem key={cmt.id} reportId={report.id} comment={cmt} variant="detail" />
                   ))}
                 </ul>
               )}
@@ -489,6 +521,19 @@ export function ReportDetailPage() {
           </aside>
         </div>
       </div>
+
+      {isEditing && (
+        <ReportSubmissionModal open report={report} onClose={() => setIsEditing(false)} />
+      )}
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Hapus Laporan Ini?"
+        description="Laporan beserta komentar dan konfirmasi warga akan dihapus permanen dan tidak dapat dikembalikan."
+        confirmLabel="Ya, Hapus Laporan"
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={handleDeleteReport}
+      />
     </main>
   );
 }

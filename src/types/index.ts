@@ -86,6 +86,7 @@ export interface UserAccount {
   role: UserRole;
   avatarColor: string;
   initials: string;
+  /** Foto profil (data URL JPEG 256px). Kosong = tampilkan inisial. */
   photoURL?: string;
   bio: string;
   city: string;
@@ -165,6 +166,8 @@ export interface ReportComment {
   author: PublicAuthor;
   content: string;
   createdAt: string;
+  /** Terisi bila komentar pernah diedit oleh penulisnya. */
+  editedAt?: string;
 }
 
 export interface CommunityReport {
@@ -185,6 +188,8 @@ export interface CommunityReport {
   reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
+  /** Terisi bila laporan pernah diedit oleh pembuatnya. */
+  editedAt?: string;
   confirmedByUsernames: string[];
   comments: ReportComment[];
   flaggedCount: number;
